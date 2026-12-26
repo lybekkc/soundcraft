@@ -209,7 +209,8 @@ pub struct MixEngine {
     auditions: Auditions,
     sample_rate: f32,
     max_block: usize,
-    strips: HashMap<TrackId, Strip>,
+    /// Boxed: each block takes them out and puts them back, and a strip is over a kilobyte.
+    strips: HashMap<TrackId, Box<Strip>>,
     busses: HashMap<BusId, BusBuf>,
     main: Vec<Vec<f32>>,
     /// Independent hardware paths, indexed by physical channel. Empty for offline rendering.
@@ -315,7 +316,7 @@ pub struct MixEngine {
     /// The next block sends plugins their start values: they are new, or were prepared again.
     start_values: bool,
     /// Ownership workspace reused for parallel strip processing.
-    work: Vec<(usize, Strip)>,
+    work: Vec<(usize, Box<Strip>)>,
     /// What a send with a moving level taps, with that level.
     send_buf: Vec<Vec<f32>>,
 }
@@ -786,7 +787,7 @@ impl MixEngine {
                     return strip;
                 }
                 cx.offered.made_here();
-                Strip::new()
+                Box::new(Strip::new())
             });
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {
                 if let Some(mut room) = cx.offered.width(t.id, ch) {
@@ -1012,7 +1013,7 @@ impl MixEngine {
         let first = std::mem::take(&mut self.start_values);
         let live_in = self.live_input(armed_input);
         let solo_muted = &self.solo_muted;
-        let here = |(i, _): &(usize, Strip)| s.tracks.get(*i).is_some_and(|t| moves_hosted_knobs(t, first));
+        let here = |(i, _): &(usize, Box<Strip>)| s.tracks.get(*i).is_some_and(|t| moves_hosted_knobs(t, first));
         run_strips(&mut work, here, |(i, st)| {
             if let Some(t) = s.tracks.get(*i) {
                 let blk = Block { soloed_out: solo_muted.get(*i).copied().unwrap_or(false), ..blk };
@@ -1123,7 +1124,7 @@ impl MixEngine {
     }
 
     /// Delay compensation for the independent strips (`work`), then route them back into the engine.
-    fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block) {
+    fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Box<Strip>)>, blk: Block) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         if pdc {

@@ -39,14 +39,14 @@ pub struct Parts {
     key: StructureKey,
     order: Vec<usize>,
     /// The new tracks' strips and meters, without plugins.
-    strips: Vec<(TrackId, Strip, StripMeter)>,
+    strips: Vec<(TrackId, Box<Strip>, StripMeter)>,
     busses: Vec<(BusId, BusBuf)>,
     /// New built-in plugins.
     slots: Vec<(TrackId, usize, PluginSlot)>,
     /// Room for the slots of the plugins the host makes ([`PreparedInstance`]).
     rooms: Vec<(TrackId, usize, SlotRoom)>,
     /// Buffers for the tracks that get another number of channels, as strips with nothing else.
-    widths: Vec<(TrackId, Strip)>,
+    widths: Vec<(TrackId, Box<Strip>)>,
     /// All clip effects of each track where they change, with the modules the engine doesn't have. Once placed: the
     /// ones they replaced.
     clip_fx: Vec<(TrackId, HashMap<u64, ClipFx>)>,
@@ -55,7 +55,8 @@ pub struct Parts {
     /// Once placed (the flag): the ones they replaced.
     send_lines: Vec<(TrackId, Vec<DelayLine>, bool)>,
     larger: Option<Larger>,
-    old_strips: Vec<Strip>,
+    #[expect(clippy::vec_box, reason = "the audio thread hands back the box as it is: taking the strip out would free memory there")]
+    old_strips: Vec<Box<Strip>>,
     old_meters: Vec<StripMeter>,
     old_busses: Vec<BusBuf>,
     old_rooms: Vec<SlotRoom>,
@@ -64,11 +65,11 @@ pub struct Parts {
 
 /// Larger versions of the engine's own tables, empty. After the swap: the ones they replaced.
 struct Larger {
-    strips: HashMap<TrackId, Strip>,
+    strips: HashMap<TrackId, Box<Strip>>,
     meters: HashMap<TrackId, StripMeter>,
     busses: HashMap<BusId, BusBuf>,
     adopt: HashMap<(TrackId, usize), PreparedInstance>,
-    work: Vec<(usize, Strip)>,
+    work: Vec<(usize, Box<Strip>)>,
     solo_muted: Vec<bool>,
     aux_fed: Vec<BusId>,
     main_outputs: Vec<usize>,
@@ -128,11 +129,11 @@ impl Offered {
         self.take(|p| &mut p.rooms, |(track, i, room)| (*track, *i) == (t, idx) && room.id == id).map(|(_, _, room)| room)
     }
 
-    pub(crate) fn strip(&mut self, t: TrackId) -> Option<(Strip, StripMeter)> {
+    pub(crate) fn strip(&mut self, t: TrackId) -> Option<(Box<Strip>, StripMeter)> {
         self.take(|p| &mut p.strips, |(track, ..)| *track == t).map(|(_, strip, meter)| (strip, meter))
     }
 
-    pub(crate) fn width(&mut self, t: TrackId, ch: usize) -> Option<Strip> {
+    pub(crate) fn width(&mut self, t: TrackId, ch: usize) -> Option<Box<Strip>> {
         self.take(|p| &mut p.widths, |(track, strip)| *track == t && strip.buf.len() == ch).map(|(_, strip)| strip).or_else(|| {
             // The track went and came back at this width.
             let (_, strip, meter) = self.take(|p| &mut p.strips, |(track, strip, _)| *track == t && strip.buf.len() == ch)?;
@@ -143,7 +144,7 @@ impl Offered {
 
     /// Swaps in the clip effects last offered for each track. A clip goes on with the modules it has, also when it lost
     /// them and got them back in the offers since.
-    pub(crate) fn place_clip_fx(&mut self, s: &Session, strips: &mut HashMap<TrackId, Strip>) {
+    pub(crate) fn place_clip_fx(&mut self, s: &Session, strips: &mut HashMap<TrackId, Box<Strip>>) {
         for at in (0..self.offers.len()).rev() {
             let (earlier, rest) = self.offers.split_at_mut(at);
             let Some((offer, later)) = rest.split_first_mut() else { continue };
@@ -224,7 +225,7 @@ impl Offered {
         keep(&mut self.offers, name, |p| &mut p.old_names);
     }
 
-    pub(crate) fn hand_back_strip(&mut self, strip: Strip) {
+    pub(crate) fn hand_back_strip(&mut self, strip: Box<Strip>) {
         keep(&mut self.offers, strip, |p| &mut p.old_strips);
     }
 
@@ -396,7 +397,7 @@ impl PartsMaker {
             now.tracks.insert(t.id, ch);
             let had_ch = had.tracks.get(&t.id);
             if had_ch.is_some_and(|had| *had != ch) {
-                let mut room = Strip::new();
+                let mut room = Box::new(Strip::new());
                 room.make_room(ch, max_block);
                 widths.push((t.id, room));
             }
@@ -425,7 +426,7 @@ impl PartsMaker {
             }
             now.send_lines.insert(t.id, waits);
             if had_ch.is_none() {
-                let mut strip = Strip::new();
+                let mut strip = Box::new(Strip::new());
                 strip.make_room(ch, max_block);
                 strip.plugins.resize_with(t.mixer.inserts.len(), || None);
                 if lfe && !t.inactive {
