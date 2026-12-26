@@ -6875,6 +6875,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "soundcraft-plugin-sandbox"
+version = "0.21.0"
+dependencies = [
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde_json",
+ "soundcraft-dsp",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "soundcraft-time"
 version = "0.21.0"
 dependencies = [
