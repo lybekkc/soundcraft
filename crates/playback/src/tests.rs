@@ -7078,7 +7078,7 @@ fn plugins_that_could_not_be_handed_back_go_with_the_next_edit() {
 }
 
 /// Half a second of a loud tone through `inserts` (an id and its parameters each), playing.
-fn tone_through(inserts: &[(&str, &[(&str, f32)])]) -> (AudioState, std::sync::mpsc::Sender<Cmd>) {
+fn tone_through(inserts: &[(&str, &[(&str, f32)])]) -> (AudioState, Sender<Cmd>) {
     use soundcraft_model::{ChannelFormat, Insert};
     let tone: Vec<f32> = (0..24_000).map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin()).collect();
     audio_output_state_with(ChannelFormat::Stereo, vec![tone.clone(), tone], |s| {
@@ -7322,7 +7322,7 @@ fn a_monitored_input_is_heard_past_the_end_of_a_tail() {
         track.automation.push(mute);
     });
     let ring = record::InputRing::new(1, 48_000);
-    tx.send(Cmd::Input(Arc::clone(&ring))).unwrap();
+    tx.send(Cmd::Input(Arc::clone(&ring), false)).unwrap();
     let play = |st: &mut AudioState, input: f32, count: usize| -> f32 {
         let mut last = 0.0;
         for _ in 0..count {
@@ -7388,7 +7388,7 @@ fn a_tail_left_on_the_master_is_gone_when_monitoring_starts_again() {
         track.mixer.input_monitor = true;
     });
     let ring = record::InputRing::new(1, 48_000);
-    tx.send(Cmd::Input(Arc::clone(&ring))).unwrap();
+    tx.send(Cmd::Input(Arc::clone(&ring), false)).unwrap();
     let silent_input = |st: &mut AudioState, count: usize| -> f32 {
         let mut loudest = 0.0f32;
         for _ in 0..count {
