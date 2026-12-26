@@ -272,6 +272,40 @@ impl DelayLine {
         self.pos = (self.pos + 1) & self.mask;
     }
 
+    /// Pushes all of `xs`, the first one first.
+    pub(crate) fn push_all(&mut self, xs: &[f32]) {
+        let mut xs = xs;
+        while !xs.is_empty() && !self.buf.is_empty() {
+            let room = self.buf.get_mut(self.pos..).unwrap_or_default();
+            let n = room.len().min(xs.len());
+            let (now, later) = xs.split_at(n);
+            room.iter_mut().zip(now).for_each(|(s, x)| *s = *x);
+            self.pos = (self.pos + n) & self.mask;
+            xs = later;
+        }
+    }
+
+    /// Fills `out` with what [`Self::read_after`] gives for a delay that stands still, from `after` pushes on.
+    /// `after` may be negative, for a line that holds the whole run already.
+    pub(crate) fn read_run(&self, d: f32, after: isize, out: &mut [f32]) {
+        let d = if d.is_finite() { d.clamp(1.0, self.max_delay().max(1.0)) } else { 1.0 };
+        let i = d as usize;
+        let f = d - i as f32;
+        let from = self.pos.wrapping_add_signed(after).wrapping_sub(i + 1) & self.mask;
+        let blend = |a: f32, b: f32| a + (b - a) * f;
+        if let Some(w) = self.buf.get(from..from + out.len() + 1) {
+            for (o, w) in out.iter_mut().zip(w.windows(2)) {
+                *o = blend(w[1], w[0]);
+            }
+        } else {
+            // Round the end of the ring.
+            let at = |k: usize| self.buf.get((from + k) & self.mask).copied().unwrap_or(0.0);
+            for (k, o) in out.iter_mut().enumerate() {
+                *o = blend(at(k + 1), at(k));
+            }
+        }
+    }
+
     /// Reads the sample written `d` pushes ago (`d = 1` is the last written sample).
     #[inline]
     pub(crate) fn tap(&self, d: usize) -> f32 {
@@ -282,11 +316,18 @@ impl DelayLine {
     /// Linear-interpolated read `d` samples back (clamped to 1..=max_delay).
     #[inline]
     pub(crate) fn read(&self, d: f32) -> f32 {
+        self.read_after(d, 0)
+    }
+
+    /// What [`Self::read`] gives after `n` more pushes, for a delay longer than `n`.
+    #[inline]
+    pub(crate) fn read_after(&self, d: f32, n: usize) -> f32 {
         let d = if d.is_finite() { d.clamp(1.0, self.max_delay().max(1.0)) } else { 1.0 };
         let i = d as usize;
         let f = d - i as f32;
-        let a = self.tap(i);
-        let b = self.tap(i + 1);
+        let tap = |d: usize| self.buf.get(self.pos.wrapping_add(n).wrapping_sub(d) & self.mask).copied().unwrap_or(0.0);
+        let a = tap(i);
+        let b = tap(i + 1);
         a + (b - a) * f
     }
 
