@@ -130,7 +130,9 @@ pub struct RemotePlugin {
     rate: f32,
     offline: bool,
     events: Vec<Event>,
-    /// What each parameter was set to last.
+    /// What each parameter was set to last, and the declared default for one that was never set. A plugin may start with
+    /// other values than the defaults it declares (Dexed declares 0 throughout), and the mixer sends a stored value that
+    /// differs from the one here: an untouched parameter then stays as the plugin has it.
     params: Vec<f32>,
     transport: Option<Transport>,
     /// Still on an earlier block.
@@ -437,9 +439,9 @@ impl Plugin for RemotePlugin {
             return false;
         }
         let shown = &self.link.region.counters().params;
-        for (now, slot) in self.params.iter_mut().zip(shown) {
+        for ((now, slot), p) in self.params.iter_mut().zip(shown).zip(self.link.info.params) {
             let value = f32::from_bits(slot.load(Ordering::Relaxed));
-            if value.is_finite() {
+            if value.is_finite() && *now != p.default {
                 *now = value;
             }
         }

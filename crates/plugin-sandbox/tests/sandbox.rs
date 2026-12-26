@@ -18,6 +18,8 @@ mod desktop {
     use soundcraft_dsp::{Category, ParamInfo, Plugin, PluginEditor, PluginInfo, Taper, Transport, Unit};
     use soundcraft_plugin_sandbox::child::Loaded;
     use soundcraft_plugin_sandbox::take_crashes;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     static PARAMS: [ParamInfo; 1] = [ParamInfo {
@@ -51,9 +53,11 @@ mod desktop {
         note: Option<(usize, u8)>,
         slow: Duration,
         idles: usize,
+        shown: Arc<AtomicU32>,
     }
 
-    struct Window(bool);
+    /// Whether it is open, and the plugin's gain as `f32` bits.
+    struct Window(bool, Arc<AtomicU32>);
 
     impl PluginEditor for Window {
         fn open(&mut self) -> Result<(), String> {
@@ -68,6 +72,9 @@ mod desktop {
         }
         fn idle(&mut self) -> Vec<(String, f32)> {
             if self.0 { vec![("gain".into(), 0.5)] } else { Vec::new() }
+        }
+        fn param(&self, _id: &str) -> Option<f32> {
+            Some(f32::from_bits(self.1.load(Ordering::Relaxed)))
         }
         fn value_text(&mut self, _id: &str, value: f32) -> Option<String> {
             Some(format!("{value} times"))
@@ -87,6 +94,7 @@ mod desktop {
         }
         fn set_param(&mut self, _id: &str, value: f32) -> bool {
             self.gain = value;
+            self.shown.store(value.to_bits(), Ordering::Relaxed);
             true
         }
         fn param(&self, _id: &str) -> Option<f32> {
@@ -135,10 +143,10 @@ mod desktop {
             Some(self.gain.to_le_bytes().into())
         }
         fn load_state(&mut self, data: &[u8]) -> bool {
-            data.try_into().map(|b| self.gain = f32::from_le_bytes(b)).is_ok()
+            data.try_into().is_ok_and(|b| self.set_param("gain", f32::from_le_bytes(b)))
         }
         fn editor(&mut self) -> Option<Box<dyn PluginEditor>> {
-            Some(Box::new(Window(false)))
+            Some(Box::new(Window(false, self.shown.clone())))
         }
     }
 
@@ -150,7 +158,15 @@ mod desktop {
             "test:crash" => std::process::abort(),
             _ => return None,
         };
-        let plugin = Box::new(Test { info, gain: 1.0, level: 0.0, note: None, slow: Duration::from_millis(slow), idles: 0 });
+        let plugin = Box::new(Test {
+            info,
+            gain: 1.0,
+            level: 0.0,
+            note: None,
+            slow: Duration::from_millis(slow),
+            idles: 0,
+            shown: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+        });
         Some(Loaded { plugin, mono_to_stereo: id == "test:synth" })
     }
 
@@ -197,7 +213,10 @@ mod desktop {
         let mut other = spawn("test:gain", &[]).unwrap();
         other.set_offline(true);
         assert!(other.load_state(&state) && !other.load_state(&[1]));
+        assert_eq!(other.param("gain"), Some(1.0), "the state's value is the plugin's, not one that was set here");
         assert_eq!(block(other.as_mut(), 10), vec![vec![0.25; 10]; 2]);
+        assert!(other.set_param("gain", 2.0) && other.load_state(&state));
+        assert_eq!(other.param("gain"), Some(0.25));
 
         let mut e = p.editor().unwrap();
         assert_eq!(e.value_text("gain", 2.0).as_deref(), Some("2 times"));
