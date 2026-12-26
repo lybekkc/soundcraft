@@ -724,8 +724,8 @@ impl SoundApp {
         }
         // Here, not in logic(): a covered or minimized window runs only logic(), with no vsync to pace it.
         if self.meters_live() {
-            let hz = if self.ui.window == MainWindow::Mix { 60 } else { 30 };
-            ctx.request_repaint_after(std::time::Duration::from_millis(1000 / hz));
+            // In the Edit window too: at half of this the playhead moves in steps one can see.
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000 / 60));
         } else if self.main_meter.is_moving() || self.meters.values().any(MeterDisplay::is_moving) {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         } else if !self.pending_shots.is_empty() || !self.synthetic.is_empty() {
