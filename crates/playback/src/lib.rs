@@ -200,6 +200,8 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
+    /// Whether hosted plugins may rest on silent tracks ([`Player::rest_silent_plugins`]).
+    RestHosted(bool),
     Stop,
     /// Cut what rings on after a Stop.
     CutTails,
@@ -938,7 +940,25 @@ impl Player {
         side.collect_garbage();
         side.playing = self.shared.playing.load(Ordering::Relaxed);
         side.service_windows();
-        side.editor_edits()
+        let edits = side.editor_edits();
+        self.tell_rest(&mut side);
+        edits
+    }
+
+    /// Let hosted plugins rest while their track is silent, or not (as at the start). They never do
+    /// while a plugin's own window is open: it shows and hands over what happens in a block.
+    pub fn rest_silent_plugins(&self, on: bool) {
+        let mut side = self.side();
+        side.rest_hosted = on;
+        self.tell_rest(&mut side);
+    }
+
+    fn tell_rest(&self, side: &mut Side) {
+        let on = side.rest_hosted && !side.editors.values().any(|e| e.is_open());
+        if on != side.rest_told {
+            side.rest_told = on;
+            let _ = self.tx.send(Cmd::RestHosted(on));
+        }
     }
 
     /// Gives every open editor window its turn, where [`Self::idle`] leaves some for the next frame.
@@ -981,7 +1001,10 @@ impl Player {
 
     /// Opens the plugin's own editor window. Main thread only.
     pub fn open_editor(&self, track: TrackId, slot: usize) -> Result<(), String> {
-        self.side().open_editor((track, slot))
+        let mut side = self.side();
+        let opened = side.open_editor((track, slot));
+        self.tell_rest(&mut side);
+        opened
     }
 
     pub fn close_editor(&self, track: TrackId, slot: usize) {

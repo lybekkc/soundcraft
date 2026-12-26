@@ -203,6 +203,9 @@ pub struct UiState {
     /// too); Window › System Usage always shows it. A preference, not part of the layout: recalling a window
     /// configuration keeps the current one.
     pub show_frame_time: bool,
+    /// Third-party plug-ins rest while their track is silent ([`soundcraft_playback::Player::rest_silent_plugins`]).
+    /// A preference, like the one above.
+    pub rest_silent_plugins: bool,
     pub show_task_manager: bool,
     pub show_metadata: bool,
     pub show_event_list: bool,
@@ -368,6 +371,7 @@ impl Default for UiState {
             show_disk_usage: false,
             show_system_usage: false,
             show_frame_time: false,
+            rest_silent_plugins: true,
             show_task_manager: false,
             show_metadata: false,
             show_event_list: false,

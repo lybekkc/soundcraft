@@ -6935,3 +6935,23 @@ fn a_note_that_sounds_at_the_stop_is_let_go_and_rings_out() {
     assert!(tail[0] > 0.3 * playing, "{playing} then {tail:?}");
     assert!(tail[95..].iter().all(|x| *x == 0.0), "{tail:?}");
 }
+
+/// Each change is told to the audio thread once, and an open plugin window keeps every hosted plugin awake.
+#[test]
+fn hosted_plugins_may_rest_only_while_no_plugin_window_is_open() {
+    let (p, _) = refused_window(1);
+    p.set_editor(TrackId(1), 0, Box::new(Reports(false)));
+    let told = || p.side().rest_told;
+    assert!(!told(), "off until the app asks for it");
+    p.rest_silent_plugins(true);
+    assert!(told());
+    p.open_editor(TrackId(1), 0).unwrap();
+    assert!(!told());
+    p.rest_silent_plugins(true);
+    assert!(!told(), "asked again in every frame");
+    p.close_editor(TrackId(1), 0);
+    p.idle();
+    assert!(told());
+    p.rest_silent_plugins(false);
+    assert!(!told());
+}

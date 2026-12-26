@@ -100,6 +100,7 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
         monitor_only: false,
         ringing: false,
         hush_generators: false,
+        rest_after: None,
         recording: false,
         armed_input: ArmedInput::Clips,
     };

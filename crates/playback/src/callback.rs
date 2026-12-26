@@ -304,6 +304,8 @@ pub(crate) struct AudioState {
     input_unread: bool,
     /// Something but playback and its tail is heard: a monitored input, a keyboard, an audition.
     live: bool,
+    /// See [`MixEngine::rest_hosted`].
+    rest_hosted: bool,
     recording: bool,
     /// The range the recording punches into ([`crate::Player::set_punch`]).
     punch: Option<Range>,
@@ -475,6 +477,7 @@ impl AudioState {
             input: None,
             input_unread: false,
             live: false,
+            rest_hosted: false,
             recording: false,
             punch: None,
             midi: None,
@@ -674,6 +677,7 @@ impl AudioState {
                         }
                     }
                 }
+                Cmd::RestHosted(on) => self.rest_hosted = on,
                 Cmd::CutTails => {
                     if self.ring.take().is_some() {
                         self.drop_waiting();
@@ -1270,6 +1274,7 @@ impl AudioState {
         self.mix.monitor_only = !self.playing;
         self.mix.recording = self.recording;
         self.mix.punch = self.punch;
+        self.mix.rest_hosted = self.rest_hosted;
         self.mix.ringing = self.ring.is_some();
         self.mix.hush_generators = self.ring.is_some() && !self.live;
         let at = self.ring.as_ref().map_or(self.next, |r| r.at);
@@ -1970,6 +1975,9 @@ pub(crate) struct Side {
     pub(crate) editors: HashMap<(TrackId, usize), Box<dyn PluginEditor>>,
     /// The open editor window that was served last (see [`Side::service_windows`]).
     served: Option<(TrackId, usize)>,
+    /// Whether hosted plugins may rest on silent tracks, and what the audio thread was last told.
+    pub(crate) rest_hosted: bool,
+    pub(crate) rest_told: bool,
     /// When each editor's reports are edits (see [`Side::editor_edits`]).
     pub(crate) heard: HashMap<(TrackId, usize), Heard>,
     /// State readers of the live instances.
@@ -2072,6 +2080,8 @@ impl Side {
             rate,
             editors: HashMap::new(),
             served: None,
+            rest_hosted: false,
+            rest_told: false,
             heard: HashMap::new(),
             states: BTreeMap::new(),
             refused: HashMap::new(),

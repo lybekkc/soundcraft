@@ -30,3 +30,22 @@ fn the_frame_time_readout_is_off_until_its_checkbox_turns_it_on() {
     assert!(h.state().ui.show_frame_time, "checking it turns the readout on");
     assert_eq!(toggled(&h), Some(Toggled::True), "and the checkbox reads as checked");
 }
+
+#[test]
+fn third_party_plug_ins_rest_on_silent_tracks_until_the_checkbox_beside_it_is_cleared() {
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    app.ui.show_system_usage = true;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(3);
+    assert!(h.state().ui.rest_silent_plugins);
+    h.get_by_role_and_label(Role::CheckBox, "Rest third-party plug-ins on silent tracks").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.rest_silent_plugins);
+}

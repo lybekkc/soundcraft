@@ -4,7 +4,7 @@ use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create
 use super::live_midi::{AUDITION_QUIET_SECS, AUDITION_RING_CAP_SECS, AUDITION_TAIL_SECS, Audition, LiveMidi, LiveNotes, MidiPorts, midi_thru};
 use super::midi::{chase_controllers, schedule_notes};
 use super::pan::{PanSpec, apply_matrix, build_matrix, identity_matrix};
-use super::param_steps::{run_plugin, step_at};
+use super::param_steps::{Ran, run_plugin, step_at};
 use super::parts::Offered;
 use super::routing::active_vca;
 use super::send_automation::{Clock, SignalAge};
@@ -110,6 +110,9 @@ pub(crate) struct PluginSlot {
     /// The last block went past the plugin (bypassed, inactive or failed), so what it still holds is
     /// old sound. See [`PluginSlot::plays`].
     skipped: bool,
+    /// For how many frames a hosted plugin was given silence and gave silence back, since the last
+    /// sound, reset or parameter (see [`PluginSlot::rests`]).
+    quiet: usize,
     /// The pool audio last handed to the plugin with `load_impulse` (effects that play an impulse
     /// response).
     pub(crate) impulse: Option<Arc<SourceAudio>>,
@@ -175,6 +178,7 @@ impl PluginSlot {
             failed: false,
             retried: false,
             skipped: false,
+            quiet: 0,
             impulse,
         }
     }
@@ -193,10 +197,30 @@ impl PluginSlot {
         use soundcraft_dsp::Category::{Delay, Modulation, Reverb};
         let plays = ins.active && !ins.bypass && !self.failed;
         let back = std::mem::replace(&mut self.skipped, !plays) && plays;
+        if back {
+            self.quiet = 0;
+        }
         if back && (!is_third_party(&self.id) || matches!(self.plugin.info().category, Delay | Reverb | Modulation)) {
             self.plugin.resume();
         }
         plays
+    }
+
+    /// Clears the plugin's sound.
+    pub(crate) fn reset(&mut self) {
+        self.quiet = 0;
+        self.plugin.reset();
+    }
+
+    /// Whether a hosted plugin can be left out while `silent` goes in: nothing went in or came out
+    /// for `after` frames, and for as long as it says it rings, on top of its latency. What makes
+    /// sound of its own never gets there, and a parameter starts the count again. `None`: never.
+    fn rests(&mut self, silent: bool, after: Option<usize>) -> bool {
+        let Some(after) = after.filter(|_| silent && is_third_party(&self.id)) else {
+            self.quiet = 0;
+            return false;
+        };
+        self.quiet >= after.max(self.plugin.tail_samples()).saturating_add(self.plugin.latency())
     }
 
     /// The plugin, and what the slot kept next to it. Frees nothing.
@@ -686,6 +710,8 @@ pub(crate) struct LiveInput<'a> {
     /// See [`crate::MixEngine::ringing`] and [`crate::MixEngine::hush_generators`].
     pub(crate) ringing: bool,
     pub(crate) hush_generators: bool,
+    /// See [`crate::MixEngine::rest_hosted`]; in frames, `None` when off.
+    pub(crate) rest_after: Option<usize>,
     pub(crate) recording: bool,
     /// Where in the block record-armed tracks hear their input while recording.
     pub(crate) armed_input: ArmedInput,
@@ -1045,8 +1071,11 @@ pub(crate) fn loudest(buf: &[Vec<f32>], frames: usize) -> f32 {
     buf.iter().flat_map(|c| c.iter().take(frames)).fold(0.0f32, |m, x| m.max(x.abs()))
 }
 
+/// The loudest sample a hosted plugin may give for silence and still rest (-140 dBFS): some leave rounding noise.
+const HOSTED_SILENT: f32 = 1e-7;
+
 /// Run the active inserts in order; records their latency and the first gain reduction.
-fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge, hush_generators: bool) {
+fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge, live: &LiveInput<'_>) {
     let frames = blk.frames;
     let mut gr = 0.0f32;
     let inst_latency = strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency());
@@ -1054,13 +1083,22 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
     let mut send_age = input_age.delayed(inst_latency);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
-        if !slot.plays(ins) || (hush_generators && soundcraft_dsp::is_generator(&slot.id)) {
+        if !slot.plays(ins) || (live.hush_generators && soundcraft_dsp::is_generator(&slot.id)) {
             continue;
         }
         let clock = blk.clock(send_age);
         apply_params(slot, ins, t, i, clock.at(0));
         slot.plugin.set_transport(transport);
-        let ran = run_plugin(slot, ins, t, i, (clock, frames, transport.playing), &mut strip.buf, &mut strip.steps);
+        let silent = live.rest_after.is_some() && loudest(&strip.buf, frames) == 0.0;
+        let ran = if slot.rests(silent, live.rest_after) {
+            Ran { latency: slot.plugin.latency(), gain_reduction_db: 0.0 }
+        } else {
+            let ran = run_plugin(slot, ins, t, i, (clock, frames, transport.playing), &mut strip.buf, &mut strip.steps);
+            if silent {
+                slot.quiet = if loudest(&strip.buf, frames) < HOSTED_SILENT { slot.quiet.saturating_add(frames) } else { 0 };
+            }
+            ran
+        };
         if contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
             continue;
@@ -1237,7 +1275,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             c.iter_mut().take(frames).for_each(|x| *x *= trim);
         }
     }
-    run_inserts(t, strip, blk, &transport, input_age, live.hush_generators);
+    run_inserts(t, strip, blk, &transport, input_age, live);
     if strip.live.auditioning() {
         strip.live.hear(loudest(&strip.buf, frames));
     }
@@ -1475,6 +1513,7 @@ fn release_inactive_holds(slot: &mut PluginSlot, mut still_active: impl FnMut(&L
 /// Returns false on queue pressure: keep the hold and retry its original value.
 fn restore_hold(slot: &mut PluginSlot, index: usize) -> bool {
     let Some((param, original)) = slot.holds.get(index).map(|h| (h.param, h.original)) else { return true };
+    slot.quiet = 0;
     plugin_param_id(slot, param).is_none_or(|id| slot.plugin.admit_param(id, original) != ParamAdmission::Retry)
 }
 
@@ -1510,6 +1549,7 @@ fn drive_hold(slot: &mut PluginSlot, index: usize, lane: &AutomationLane, pos: S
     // raw lane target would stay true forever when the plugin clamps or rounds the write.
     let diverged = slot.plugin.param(id).is_some_and(|live| live_differs_from_lane(live, settled));
     if changed || diverged {
+        slot.quiet = 0;
         if slot.plugin.admit_param(id, value) == ParamAdmission::Retry {
             return false;
         }
@@ -1561,6 +1601,7 @@ fn apply_values(
         // Only queue pressure keeps the target pending. A rejected ID or impossible mapping
         // must not cost a host lookup on each unchanged audio block.
         if val.to_bits() != last.to_bits() {
+            slot.quiet = 0;
             // Queue pressure is shared by the slot. Stop at the first refusal instead of
             // asking a full queue about every pending target, even when it never drains.
             // This bound is per apply_params call: delay-compensated aux/master inserts can

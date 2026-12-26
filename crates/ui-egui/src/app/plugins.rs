@@ -399,6 +399,7 @@ impl SoundApp {
             self.panel_corrections.clear();
             return;
         };
+        p.rest_silent_plugins(self.ui.rest_silent_plugins);
         reports.extend(p.idle());
         let mut read = Vec::new();
         let (edits, states, missed) = editor_changes(

@@ -7742,3 +7742,98 @@ fn a_monitored_input_leaves_its_aux_automation_with_the_played_tracks() {
         assert_eq!(falls_at(true), falls_at(false), "{way}, another aux returns onto the bus: {returned}");
     }
 }
+
+/// A hosted effect that repeats its input after a while and can hum, with a count of the blocks it ran.
+struct Repeats {
+    inner: Box<dyn Plugin>,
+    line: std::collections::VecDeque<f32>,
+    hum: f32,
+    tail: usize,
+    ran: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Plugin for Repeats {
+    fn info(&self) -> &'static soundcraft_dsp::PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, _sr: f32, _mb: usize, _ch: usize) {}
+    fn reset(&mut self) {
+        self.line.iter_mut().for_each(|x| *x = 0.0);
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.inner.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn tail_samples(&self) -> usize {
+        self.tail
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for x in io[0].iter_mut().take(frames) {
+            self.line.push_back(*x);
+            *x += self.line.pop_front().unwrap_or(0.0) + self.hum;
+        }
+    }
+}
+
+/// Renders `seconds` with the effect on a track that sounds for its first half second; the sound, and the blocks the
+/// effect ran in the last second. `edit` changes the session before the last second.
+fn with_repeats(delay: f64, hum: f32, tail: usize, rest: bool, seconds: usize, edit: impl Fn(&mut Session)) -> (Vec<f32>, usize) {
+    let (mut s, t) = session_with_dc(0.5, 24_000);
+    let mut ins = Insert::new("clap:test.repeats");
+    ins.params.insert("gain".into(), 0.0);
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(ins);
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let line = vec![0.0; (delay * 48_000.0) as usize].into();
+    let plugin = Repeats { inner: soundcraft_dsp::create("gain").unwrap(), line, hum, tail, ran: Arc::clone(&ran) };
+    let mut eng = MixEngine::new(48_000.0, 480);
+    eng.set_external_instances(true);
+    eng.rest_hosted = rest;
+    eng.adopt(vec![PreparedInstance { track: t, slot: 0, id: "clap:test.repeats".into(), ch: 1, plugin: Box::new(plugin) }]);
+    let mut sound = Vec::new();
+    let mut before = 0;
+    for block in 0..seconds * 100 {
+        if block == (seconds - 1) * 100 {
+            edit(&mut s);
+            before = ran.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut out = vec![vec![0.0f32; 480]; 2];
+        eng.render(&s, (block * 480) as i64, 480, &mut out);
+        sound.extend_from_slice(&out[0]);
+    }
+    (sound, ran.load(std::sync::atomic::Ordering::Relaxed) - before)
+}
+
+#[test]
+fn a_hosted_effect_rests_on_a_silent_track_once_it_has_been_silent_itself() {
+    let same = |_: &mut Session| {};
+    let (full, ran) = with_repeats(4.0, 0.0, 0, false, 12, same);
+    assert_eq!(ran, 100, "as asked, it always runs");
+    let (rested, ran) = with_repeats(4.0, 0.0, 0, true, 12, same);
+    assert_eq!(ran, 0, "nothing sounds since the repeat at 4.5 s");
+    assert_eq!(rested, full, "and the repeat was not cut");
+    assert_eq!(with_repeats(0.1, 0.0, 0, true, 4, same).1, 100, "it does not rest at once");
+    assert_eq!(with_repeats(0.1, 1e-3, 0, true, 12, same).1, 100, "nor while it hums");
+    assert_eq!(with_repeats(0.1, 0.0, usize::MAX, true, 12, same).1, 100, "nor when it says it rings for good");
+}
+
+#[test]
+fn a_resting_hosted_effect_wakes_for_a_parameter_and_for_sound() {
+    let turn = |s: &mut Session| {
+        s.tracks[0].mixer.inserts[0].as_mut().unwrap().params.insert("gain".into(), -3.0);
+    };
+    assert_eq!(with_repeats(0.1, 0.0, 0, true, 12, turn).1, 100);
+    let again = |s: &mut Session| {
+        let id = s.new_clip_id();
+        let track = &mut s.tracks[0];
+        let mut clip = track.playlist().unwrap().clips[0].clone();
+        clip.id = id;
+        clip.start = 11 * 48_000 + 24_000;
+        track.playlist_mut().unwrap().clips.push(clip);
+    };
+    let (rested, ran) = with_repeats(0.1, 0.0, 0, true, 12, again);
+    assert_eq!(ran, 50, "from the first block with sound on");
+    assert_eq!(rested, with_repeats(0.1, 0.0, 0, false, 12, again).0);
+}

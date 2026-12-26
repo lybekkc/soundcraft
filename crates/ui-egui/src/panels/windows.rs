@@ -153,6 +153,9 @@ fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {
         let t = Tokens::current();
         ui.label(crate::localized_format!("UI frame time: {:.1} ms", app.frame_ms));
         ui.checkbox(&mut app.ui.show_frame_time, crate::localization::text("Show frame time in the status bar"));
+        ui.checkbox(&mut app.ui.rest_silent_plugins, crate::localization::text("Rest third-party plug-ins on silent tracks")).on_hover_text(
+            crate::localization::text("Saves processor time during playback. Turn it off if a plug-in that starts to sound by itself stays silent"),
+        );
         ui.label(crate::localized_format!(
             "Audio: {}",
             app.player().map_or_else(
@@ -583,6 +586,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.preferences_window_pos = app.ui.preferences_window_pos;
     st.reduce_visual_effects = app.ui.reduce_visual_effects;
     st.show_frame_time = app.ui.show_frame_time;
+    st.rest_silent_plugins = app.ui.rest_silent_plugins;
     st.undo_levels = app.ui.undo_levels.clamp(1, 64);
     // The record offset calibrates this machine's interface, not a window layout.
     st.record_offset = app.ui.record_offset;

@@ -290,6 +290,9 @@ pub struct MixEngine {
     pub ringing: bool,
     /// Signal generators on tracks make no sound: a stopped transport only rings out.
     pub hush_generators: bool,
+    /// Hosted plugins on inserts are left out while they are given silence and have given nothing
+    /// but silence back for some seconds. For playback: what a bounce writes never depends on it.
+    pub rest_hosted: bool,
     /// Recording: plug-ins see a recording transport. Input-monitored tracks hear their input;
     /// record-armed tracks do too with Options > Monitor Input on Record-Enabled Tracks, and are
     /// silent where they record with it off (see `punch`).
@@ -364,6 +367,10 @@ fn moves_hosted_knobs(t: &Track, first: bool) -> bool {
     t.automation.iter().any(lane) || instrument && t.clips().iter().any(controllers)
 }
 
+/// How long a hosted plugin has to give nothing but silence for silence before it rests, unless it says it rings
+/// for longer: a delay that does not say so may repeat after a few seconds.
+pub const HOSTED_REST_SECS: f64 = 5.0;
+
 /// Take `channels` from gain `from` to `to` over their first `frames` frames.
 pub fn fade(channels: &mut [Vec<f32>], from: f32, to: f32, frames: usize) {
     let step = (to - from) / frames.max(1) as f32;
@@ -414,6 +421,7 @@ impl MixEngine {
             monitor_only: false,
             ringing: false,
             hush_generators: false,
+            rest_hosted: false,
             recording: false,
             punch: None,
             metronome: false,
@@ -597,7 +605,7 @@ impl MixEngine {
     pub fn reset(&mut self) {
         for s in self.strips.values_mut() {
             for p in s.plugins.iter_mut().flatten() {
-                p.plugin.reset();
+                p.reset();
                 if p.failed && !p.retried {
                     p.failed = false;
                     p.retried = true;
@@ -1113,6 +1121,7 @@ impl MixEngine {
             monitor_only: self.monitor_only,
             ringing: self.ringing,
             hush_generators: self.hush_generators,
+            rest_after: self.rest_hosted.then_some((f64::from(self.sample_rate) * HOSTED_REST_SECS) as usize),
             recording: self.recording,
             armed_input,
         }
